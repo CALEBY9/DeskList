@@ -5,6 +5,7 @@ const Dates = require('../src/dates');
 const Parser = require('../src/parser');
 const Store = require('../src/store');
 const Importers = require('../src/importers');
+const Notifier = require('../scripts/notifier');
 
 const refNow = new Date(2026, 7, 24, 9, 0, 0); // 2026-08-24 (Mon)
 const refToday = Dates.fmtDate(refNow);
@@ -166,6 +167,42 @@ test('Importers: ICS calendar VEVENT + Markdown/text indented subtasks', () => {
   assert.strictEqual(mdDrafts[0].subtasks.length, 2);
   assert.strictEqual(mdDrafts[0].subtasks[1].done, true);
   assert.strictEqual(mdDrafts[1].status, 'done');
+});
+
+test('Notifier: due reminder evaluation (offset, snooze, dedup)', () => {
+  const st = {
+    tasks: [
+      { id: 'r1', title: '准时任务', status: 'active', date: '2026-08-24', time: '10:00', remind: true, remindOffset: 0, remindedAt: '' },
+      { id: 'r2', title: '提前15分任务', status: 'active', date: '2026-08-24', time: '10:15', remind: true, remindOffset: 15, remindedAt: '' },
+      { id: 'r3', title: '已提醒不重复', status: 'active', date: '2026-08-24', time: '10:00', remind: true, remindOffset: 0, remindedAt: '2026-08-24 10:00@0' },
+      { id: 'r4', title: '延后到期任务', status: 'active', date: '2026-08-24', time: '09:00', remind: true, remindOffset: 0, snoozeUntil: new Date(2026, 7, 24, 9, 58, 0).getTime(), remindedAt: '' },
+      { id: 'r5', title: '尚未到点', status: 'active', date: '2026-08-24', time: '11:00', remind: true, remindOffset: 0, remindedAt: '' },
+    ],
+  };
+  const nowMs = new Date(2026, 7, 24, 10, 0, 5).getTime();
+  const due = Notifier.findDueReminders(st, nowMs);
+  assert.deepStrictEqual(due.map((x) => x.task.id), ['r1', 'r2', 'r4']);
+});
+
+test('Notifier: free WeChat push payload builders (PushPlus/WxPusher/WeCom/ServerChan/Custom)', () => {
+  const task = { id: 't1', title: '博士预答辩', date: '2026-12-23', time: '14:00', priority: 3, remindOffset: 0, notes: '带激光笔', subtasks: [] };
+  const pp = Notifier.buildWeChatRequest('pushplus', 'demo_token', task, '工作项目');
+  assert.strictEqual(pp.url, 'https://www.pushplus.plus/send');
+  assert.strictEqual(JSON.parse(pp.body).token, 'demo_token');
+
+  const wxp = Notifier.buildWeChatRequest('wxpusher', 'SPT_12345', task, '工作项目');
+  assert.strictEqual(wxp.url, 'https://wxpusher.zjiecode.com/api/send/message/simple-push');
+  assert.strictEqual(JSON.parse(wxp.body).spt, 'SPT_12345');
+
+  const wc = Notifier.buildWeChatRequest('wecom', 'abc-key', task, '工作项目');
+  assert.strictEqual(wc.url, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc-key');
+  assert.strictEqual(JSON.parse(wc.body).msgtype, 'markdown');
+
+  const sc = Notifier.buildWeChatRequest('serverchan', 'SCT999', task, '工作项目');
+  assert.strictEqual(sc.url, 'https://sctapi.ftqq.com/SCT999.send');
+
+  const cu = Notifier.buildWeChatRequest('custom', 'https://example.com/hook', task, '工作项目');
+  assert.strictEqual(cu.url, 'https://example.com/hook');
 });
 
 console.log(`All ${passed} tests passed!`);

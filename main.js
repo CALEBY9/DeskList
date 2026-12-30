@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   app,
@@ -14,12 +15,22 @@ const {
   Notification,
 } = require('electron');
 const win32Desktop = require('./scripts/win32-desktop');
+const notifier = require('./scripts/notifier');
+const Dates = require('./src/dates');
+const Store = require('./src/store');
 
 const IS_SMOKE_TEST = process.argv.includes('--smoke-test');
 const APP_TITLE = 'DeskList';
 
+if (IS_SMOKE_TEST) {
+  app.setPath('userData', path.join(os.tmpdir(), `desklist-smoke-${process.pid}`));
+}
+
 let mainWin = null;
 let widgetWin = null;
+let reminderWin = null;
+let activeReminders = [];
+let reminderLoopId = null;
 let tray = null;
 let isQuitting = false;
 
@@ -90,7 +101,18 @@ function defaultWidgetBounds() {
 }
 
 function iconPath(name) {
+  const unpacked = path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), 'assets', name);
+  if (fs.existsSync(unpacked)) return unpacked;
   return path.join(__dirname, 'assets', name);
+}
+
+function buildWindowIcon() {
+  const ico = iconPath('icon.ico');
+  if (process.platform === 'win32' && fs.existsSync(ico)) {
+    return nativeImage.createFromPath(ico);
+  }
+  const png = iconPath('icon.png');
+  return fs.existsSync(png) ? nativeImage.createFromPath(png) : undefined;
 }
 
 function broadcastWidgetState() {
@@ -116,7 +138,7 @@ function createMainWindow() {
     backgroundColor: '#FFFFFF',
     autoHideMenuBar: true,
     show: false,
-    icon: fs.existsSync(iconPath('icon.png')) ? iconPath('icon.png') : undefined,
+    icon: buildWindowIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -130,6 +152,8 @@ function createMainWindow() {
   }
 
   mainWin = new BrowserWindow(opts);
+  const winIcon = buildWindowIcon();
+  if (winIcon && !winIcon.isEmpty()) mainWin.setIcon(winIcon);
   mainWin.loadFile(path.join(__dirname, 'index.html'));
 
   mainWin.once('ready-to-show', () => {
@@ -304,8 +328,57 @@ function buildTrayIcon() {
   return nativeImage.createEmpty();
 }
 
+function getAutoLaunchState() {
+  const saved = loadBounds().autoLaunch || {};
+  const widgetOnly = !!saved.widgetOnly;
+  if (process.platform !== 'win32' && process.platform !== 'darwin') {
+    return { openAtLogin: false, widgetOnly, isPackaged: app.isPackaged };
+  }
+  try {
+    const args = widgetOnly ? ['--widget-only'] : [];
+    const cur = app.getLoginItemSettings({ path: process.execPath, args });
+    const alt = app.getLoginItemSettings({ path: process.execPath, args: widgetOnly ? [] : ['--widget-only'] });
+    return {
+      openAtLogin: !!(cur.openAtLogin || alt.openAtLogin),
+      widgetOnly: alt.openAtLogin ? !widgetOnly : widgetOnly,
+      isPackaged: app.isPackaged,
+    };
+  } catch (_) {
+    return { openAtLogin: !!saved.openAtLogin, widgetOnly, isPackaged: app.isPackaged };
+  }
+}
+
+function applyAutoLaunch(enabled, widgetOnly) {
+  const openAtLogin = !!enabled;
+  const silentWidget = !!widgetOnly;
+  try {
+    // Clear both arg variants first so stale entries are never left behind
+    app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args: [] });
+    app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args: ['--widget-only'] });
+    if (openAtLogin) {
+      app.setLoginItemSettings({
+        openAtLogin: true,
+        path: process.execPath,
+        args: silentWidget ? ['--widget-only'] : [],
+      });
+    }
+    saveBounds('autoLaunch', { openAtLogin, widgetOnly: silentWidget });
+    const verified = getAutoLaunchState();
+    refreshTrayMenu();
+    for (const win of [mainWin, widgetWin]) {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('app:auto-launch-changed', verified);
+      }
+    }
+    return Object.assign({ ok: true }, verified);
+  } catch (err) {
+    return { ok: false, error: err.message, openAtLogin: false, widgetOnly: silentWidget };
+  }
+}
+
 function refreshTrayMenu() {
   if (!tray) return;
+  const auto = getAutoLaunchState();
   const menu = Menu.buildFromTemplate([
     { label: '打开 DeskList 主窗口', click: () => showMainWindow() },
     {
@@ -328,6 +401,20 @@ function refreshTrayMenu() {
       },
     },
     { label: '重置挂件位置', click: () => resetWidgetPosition() },
+    { type: 'separator' },
+    {
+      label: '开机自动启动 DeskList',
+      type: 'checkbox',
+      checked: auto.openAtLogin,
+      click: (item) => applyAutoLaunch(item.checked, auto.widgetOnly),
+    },
+    {
+      label: '开机时静默启动桌面挂件',
+      type: 'checkbox',
+      checked: auto.widgetOnly,
+      enabled: auto.openAtLogin,
+      click: (item) => applyAutoLaunch(true, item.checked),
+    },
     { type: 'separator' },
     {
       label: '彻底退出 DeskList',
@@ -445,14 +532,296 @@ function registerIpc() {
     win32Probe: win32Desktop.probeCapability(),
   }));
 
-  ipcMain.handle('app:set-auto-launch', (_evt, enabled) => {
-    try {
-      app.setLoginItemSettings({ openAtLogin: !!enabled });
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err.message };
+  ipcMain.handle('app:get-auto-launch', () => getAutoLaunchState());
+
+  ipcMain.handle('app:set-auto-launch', (_evt, payload) => {
+    if (typeof payload === 'boolean') {
+      const cur = getAutoLaunchState();
+      return applyAutoLaunch(payload, cur.widgetOnly);
+    }
+    const opts = payload || {};
+    return applyAutoLaunch(!!opts.openAtLogin, !!opts.widgetOnly);
+  });
+
+  // Persistent reminder popup & WeChat push IPC
+  ipcMain.handle('reminder:get-items', () => buildReminderPayload(false));
+
+  ipcMain.handle('reminder:ack', (_evt, id) => {
+    activeReminders = activeReminders.filter((it) => it.id !== id);
+    syncReminderWindow(false);
+    return { ok: true, remaining: activeReminders.length };
+  });
+
+  ipcMain.handle('reminder:ack-all', () => {
+    activeReminders = [];
+    syncReminderWindow(false);
+    return { ok: true };
+  });
+
+  ipcMain.handle('reminder:complete', (_evt, id) => {
+    const raw = readJsonSafe(dataFilePath());
+    if (raw) {
+      const st = Store.normalizeState(raw);
+      const res = Store.toggleTaskComplete(st, id);
+      if (res.task) {
+        if (res.task.status !== 'done') {
+          // Ensure completion even if toggled
+          res.task.status = 'done';
+          res.task.completedAt = Date.now();
+        }
+        res.task.snoozeUntil = null;
+        writeJsonAtomic(dataFilePath(), st);
+        broadcastStoreData(st);
+      }
+    }
+    activeReminders = activeReminders.filter((it) => it.id !== id);
+    syncReminderWindow(false);
+    return { ok: true };
+  });
+
+  ipcMain.handle('reminder:snooze', (_evt, { id, minutes }) => {
+    const mins = Math.max(1, Number(minutes) || 5);
+    const raw = readJsonSafe(dataFilePath());
+    if (raw) {
+      const st = Store.normalizeState(raw);
+      const task = st.tasks.find((t) => t.id === id);
+      if (task && task.status === 'active') {
+        task.snoozeUntil = Date.now() + mins * 60000;
+        task.updatedAt = Date.now();
+        writeJsonAtomic(dataFilePath(), st);
+        broadcastStoreData(st);
+      }
+    }
+    activeReminders = activeReminders.filter((it) => it.id !== id);
+    syncReminderWindow(false);
+    return { ok: true };
+  });
+
+  ipcMain.handle('reminder:test-desktop', () => {
+    const raw = readJsonSafe(dataFilePath());
+    const st = raw ? Store.normalizeState(raw) : Store.createDefaultState();
+    const now = new Date();
+    const testItem = {
+      id: 'test_' + Date.now(),
+      title: '测试常驻强提醒：请点击「已知晓」关闭此弹窗',
+      date: Dates.fmtDate(now),
+      time: `${Dates.pad2(now.getHours())}:${Dates.pad2(now.getMinutes())}`,
+      listName: '提醒测试',
+      listColor: '#4772FA',
+      priority: 3,
+      repeatLabel: '',
+      notes: '此弹窗会一直置顶停留，直到你主动点击「已知晓」按钮。',
+      wechatStatus: '',
+      wechatMsg: '',
+      isTest: true,
+    };
+    activeReminders = activeReminders.filter((x) => !x.isTest).concat([testItem]);
+    openOrUpdateReminderWindow(st.settings, true);
+    return { ok: true };
+  });
+
+  ipcMain.handle('reminder:test-wechat', async (_evt, cfg) => {
+    const now = new Date();
+    const sampleTask = {
+      id: 'wx_test',
+      title: 'DeskList 微信提醒通道连通性测试',
+      date: Dates.fmtDate(now),
+      time: `${Dates.pad2(now.getHours())}:${Dates.pad2(now.getMinutes())}`,
+      priority: 2,
+      remindOffset: 0,
+      repeat: '',
+      notes: '收到这条消息说明 DeskList 到点微信提醒已配置成功！',
+      subtasks: [],
+    };
+    return notifier.sendWeChatReminder(cfg, sampleTask, '系统测试');
+  });
+}
+
+/* ======================== PERSISTENT REMINDER ENGINE ======================== */
+
+function broadcastStoreData(payload) {
+  for (const win of [mainWin, widgetWin]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('store:changed', payload);
+    }
+  }
+}
+
+function buildReminderPayload(playSound) {
+  const raw = readJsonSafe(dataFilePath());
+  const st = raw ? Store.normalizeState(raw) : null;
+  const settings = (st && st.settings) || {};
+  return {
+    theme: settings.theme || 'light',
+    soundMode: settings.reminderSound || 'once',
+    playSound: !!playSound,
+    items: activeReminders.slice(),
+  };
+}
+
+function computeReminderBounds(itemCount) {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const width = 412;
+  const height = Math.min(540, Math.max(255, 130 + itemCount * 155));
+  return {
+    x: Math.max(wa.x + 12, wa.x + wa.width - width - 20),
+    y: Math.max(wa.y + 12, wa.y + wa.height - height - 20),
+    width,
+    height,
+  };
+}
+
+function syncReminderWindow(playSound) {
+  if (activeReminders.length === 0) {
+    if (reminderWin && !reminderWin.isDestroyed()) {
+      reminderWin.destroy();
+      reminderWin = null;
+    }
+    return;
+  }
+  const bounds = computeReminderBounds(activeReminders.length);
+  if (reminderWin && !reminderWin.isDestroyed()) {
+    reminderWin.setBounds(bounds);
+    reminderWin.webContents.send('reminder:update', buildReminderPayload(playSound));
+    if (!IS_SMOKE_TEST) {
+      reminderWin.setAlwaysOnTop(true, 'screen-saver');
+      reminderWin.show();
+    }
+  }
+}
+
+function openOrUpdateReminderWindow(settings, playSound) {
+  const bounds = computeReminderBounds(activeReminders.length);
+  if (reminderWin && !reminderWin.isDestroyed()) {
+    syncReminderWindow(playSound);
+    return reminderWin;
+  }
+
+  reminderWin = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: false,
+    hasShadow: false,
+    show: false,
+    icon: buildWindowIcon(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  reminderWin.setAlwaysOnTop(true, 'screen-saver');
+  reminderWin.loadFile(path.join(__dirname, 'reminder.html'));
+
+  reminderWin.once('ready-to-show', () => {
+    if (!IS_SMOKE_TEST && reminderWin && !reminderWin.isDestroyed()) {
+      reminderWin.show();
+      reminderWin.flashFrame(true);
+    }
+    if (reminderWin && !reminderWin.isDestroyed()) {
+      reminderWin.webContents.send('reminder:update', buildReminderPayload(playSound));
     }
   });
+
+  // Prevent accidental dismissal via Alt+F4 while unacknowledged reminders remain
+  reminderWin.on('close', (e) => {
+    if (!isQuitting && !IS_SMOKE_TEST && activeReminders.length > 0) {
+      e.preventDefault();
+      reminderWin.flashFrame(true);
+    }
+  });
+
+  reminderWin.on('closed', () => {
+    reminderWin = null;
+  });
+
+  return reminderWin;
+}
+
+function runReminderCheckOnce() {
+  const raw = readJsonSafe(dataFilePath());
+  if (!raw) return;
+  const st = Store.normalizeState(raw);
+  const dueList = notifier.findDueReminders(st, Date.now());
+  if (!dueList.length) return;
+
+  const listMap = new Map(st.lists.map((l) => [l.id, l]));
+  const settings = st.settings || {};
+  const useWeChat = settings.wechatChannel && settings.wechatChannel !== 'none' && String(settings.wechatSecret || '').trim();
+  const usePopup = settings.reminderPopup !== false;
+
+  for (const entry of dueList) {
+    const task = entry.task;
+    task.remindedAt = entry.stamp;
+    task.snoozeUntil = null;
+    task.updatedAt = Date.now();
+
+    const listObj = listMap.get(task.listId) || { name: '收集箱', color: '#4772FA' };
+    const cardItem = {
+      id: task.id,
+      title: task.title,
+      date: task.date,
+      time: task.time,
+      listName: listObj.name,
+      listColor: listObj.color,
+      priority: task.priority || 0,
+      repeatLabel: task.repeat ? Dates.formatRepeatLabel(task.repeat) : '',
+      notes: task.notes || '',
+      wechatStatus: useWeChat ? 'pending' : '',
+      wechatMsg: '',
+      isTest: false,
+    };
+
+    if (usePopup) {
+      activeReminders = activeReminders.filter((x) => x.id !== task.id).concat([cardItem]);
+    } else if (Notification.isSupported()) {
+      const n = new Notification({
+        title: `DeskList 待办提醒：${task.title}`,
+        body: `${task.date || ''} ${task.time || ''} · ${listObj.name}`,
+      });
+      n.on('click', () => showMainWindow());
+      n.show();
+    }
+
+    if (useWeChat) {
+      notifier
+        .sendWeChatReminder({ channel: settings.wechatChannel, secret: settings.wechatSecret }, task, listObj.name)
+        .then((wxRes) => {
+          const cur = activeReminders.find((x) => x.id === task.id);
+          if (cur) {
+            cur.wechatStatus = wxRes.ok ? 'sent' : 'error';
+            cur.wechatMsg = wxRes.message || '';
+            syncReminderWindow(false);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  writeJsonAtomic(dataFilePath(), st);
+  broadcastStoreData(st);
+
+  if (usePopup && activeReminders.length > 0) {
+    openOrUpdateReminderWindow(settings, true);
+  }
+}
+
+function startMainReminderLoop() {
+  if (IS_SMOKE_TEST) return;
+  clearInterval(reminderLoopId);
+  setTimeout(runReminderCheckOnce, 3000);
+  reminderLoopId = setInterval(runReminderCheckOnce, 10000);
 }
 
 /* ======================== SMOKE TEST HARNESS ======================== */
@@ -475,7 +844,9 @@ async function runSmokeTest() {
       const lists = document.querySelectorAll('[data-drop-list]').length;
       const hasDetail = !!document.getElementById('detail-pane');
       const hasQuickAdd = !!document.getElementById('quick-add-input');
-      return { rows, lists, hasDetail, hasQuickAdd, title: document.title };
+      const noHeaderWidgetBtn = !document.getElementById('btn-hdr-widget');
+      const hasRailWidgetBtn = !!document.getElementById('rail-widget');
+      return { rows, lists, hasDetail, hasQuickAdd, noHeaderWidgetBtn, hasRailWidgetBtn, title: document.title };
     })()
   `);
 
@@ -502,10 +873,49 @@ async function runSmokeTest() {
     })()
   `);
 
+  activeReminders = [
+    {
+      id: 'smoke_rem_1',
+      title: '冒烟测试常驻提醒',
+      date: '2026-12-30',
+      time: '15:00',
+      listName: '工作项目',
+      listColor: '#F59E0B',
+      priority: 3,
+      repeatLabel: '每天',
+      notes: '验证已知晓按钮渲染',
+      wechatStatus: 'sent',
+      isTest: false,
+    },
+  ];
+  openOrUpdateReminderWindow({ theme: 'light', reminderSound: 'mute' }, false);
+  await waitLoaded(reminderWin);
+  const reminderCheck = await reminderWin.webContents.executeJavaScript(`
+    (function() {
+      const ackBtn = document.querySelector('[data-ack]');
+      const doneBtn = document.querySelector('[data-done]');
+      const snooze = document.querySelector('[data-snooze]');
+      return { hasCard: !!document.getElementById('reminder-card'), hasAck: !!ackBtn, hasDone: !!doneBtn, hasSnooze: !!snooze };
+    })()
+  `);
+  activeReminders = [];
+
   const report = {
-    ok: errors.length === 0 && mainCheck.rows > 0 && mainCheck.hasDetail && widgetCheck.hasCard && widgetCheck.noOverflow,
+    ok:
+      errors.length === 0 &&
+      mainCheck.rows > 0 &&
+      mainCheck.hasDetail &&
+      mainCheck.noHeaderWidgetBtn &&
+      mainCheck.hasRailWidgetBtn &&
+      widgetCheck.hasCard &&
+      widgetCheck.noOverflow &&
+      reminderCheck.hasCard &&
+      reminderCheck.hasAck &&
+      reminderCheck.hasDone &&
+      reminderCheck.hasSnooze,
     mainCheck,
     widgetCheck,
+    reminderCheck,
     win32Mode: widgetState.win32Mode,
     errors,
   };
@@ -532,9 +942,11 @@ app.whenReady().then(() => {
   }
   createTray();
   registerShortcuts();
+  startMainReminderLoop();
 });
 
 app.on('will-quit', () => {
+  clearInterval(reminderLoopId);
   globalShortcut.unregisterAll();
 });
 

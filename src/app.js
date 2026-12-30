@@ -206,6 +206,21 @@
           render();
         });
       }
+      if (API.getAutoLaunch) {
+        API.getAutoLaunch().then((al) => {
+          if (!al) return;
+          state.settings.autoLaunch = !!al.openAtLogin;
+          state.settings.autoLaunchWidgetOnly = !!al.widgetOnly;
+        }).catch(() => {});
+      }
+      if (API.onAutoLaunchChanged) {
+        API.onAutoLaunchChanged((al) => {
+          if (!al) return;
+          state.settings.autoLaunch = !!al.openAtLogin;
+          state.settings.autoLaunchWidgetOnly = !!al.widgetOnly;
+          persistLocalOnly();
+        });
+      }
       if (API.onShortcutAction) {
         API.onShortcutAction((action) => {
           if (action === 'quick-add') {
@@ -224,7 +239,8 @@
     render();
     bindGlobalShortcuts();
     if (!isWidgetMode) {
-      startReminderTicker();
+      // In Electron desktop mode, main.js runs the authoritative persistent reminder daemon even when closed to tray.
+      if (!API) startReminderTicker();
       if (params.has('openPicker')) {
         setTimeout(() => {
           const btn = document.getElementById('quick-add-date-btn');
@@ -770,9 +786,6 @@
         <h1 class="main-title">${viewHeaderTitle()}</h1>
         <div class="hdr-spacer"></div>
         <span class="hdr-date">${esc(Dates.formatHeaderDate())}</span>
-        <button class="hdr-btn${ui.widgetState.visible ? ' active' : ''}" id="btn-hdr-widget" title="桌面嵌入挂件 (Ctrl+Alt+D)">
-          ${Icons.svg('monitor', 15)}<span>桌面挂件</span>
-        </button>
         <button class="hdr-btn" id="btn-sort-menu" title="分组与排序" aria-label="分组与排序">${Icons.svg('sort', 15)}</button>
         <button class="hdr-btn" id="btn-more-menu" title="更多操作" aria-label="更多操作">${Icons.svg('more', 15)}</button>
       </header>
@@ -783,7 +796,7 @@
             <span class="quick-add-plus">${Icons.svg('plus', 15)}</span>
             <input type="text" id="quick-add-input" class="quick-add-input"
               value="${esc(ui.quickAddValue)}"
-              placeholder="添加任务，按回车保存（点击右侧日历可选时间/提醒/重复，或点 ∨ 设属性与导入）"
+              placeholder="添加任务，按回车保存（点击右侧日历选时间/提醒/重复）"
               autocomplete="off" />
             <div class="quick-add-tools">
               <button type="button" class="qa-tool-btn${(ui.quickDraft.date || ui.quickDraft.time || ui.quickDraft.repeat || ui.quickDraft.remindOffset !== null) ? ' active' : ''}"
@@ -1542,8 +1555,6 @@
 
     const railWidget = document.getElementById('rail-widget');
     if (railWidget) railWidget.onclick = toggleWidgetAction;
-    const hdrWidget = document.getElementById('btn-hdr-widget');
-    if (hdrWidget) hdrWidget.onclick = toggleWidgetAction;
 
     const railTheme = document.getElementById('rail-theme');
     if (railTheme) {
@@ -2418,12 +2429,37 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   }
 
-  function openSettingsModal() {
+  async function openSettingsModal() {
+    if (API && API.getAutoLaunch) {
+      try {
+        const al = await API.getAutoLaunch();
+        state.settings.autoLaunch = !!al.openAtLogin;
+        state.settings.autoLaunchWidgetOnly = !!al.widgetOnly;
+      } catch (_) {}
+    }
     const st = state.settings;
     const stamp = Dates.todayStr().replace(/-/g, '');
     openModal(
       '设置与数据管理',
       `
+        <div class="setting-sec">
+          <h4>系统与开机自启</h4>
+          ${API ? `
+            <div class="setting-row">
+              <span>开机自动启动 DeskList <span id="set-al-status" style="font-size:11.5px;color:${st.autoLaunch ? 'var(--success)' : 'var(--text-muted)'};margin-left:6px;">${st.autoLaunch ? '已开启' : '未开启'}</span></span>
+              <input type="checkbox" id="set-auto-launch"${st.autoLaunch ? ' checked' : ''} />
+            </div>
+            <div class="setting-row">
+              <span>开机时静默驻留托盘并显示桌面挂件</span>
+              <input type="checkbox" id="set-auto-launch-widget"${st.autoLaunchWidgetOnly ? ' checked' : ''}${st.autoLaunch ? '' : ' disabled'} />
+            </div>
+          ` : `
+            <div class="setting-row" style="color:var(--text-muted);font-size:12px;">
+              <span>当前为浏览器模式；运行 Windows 桌面版即可启用开机自启动与系统托盘。</span>
+            </div>
+          `}
+        </div>
+
         <div class="setting-sec">
           <h4>外观与界面</h4>
           <div class="setting-row">
@@ -2444,6 +2480,48 @@
         </div>
 
         <div class="setting-sec">
+          <h4>强提醒弹窗与微信推送（免费渠道）</h4>
+          ${API ? `
+            <div class="setting-row">
+              <span>到点弹出置顶强提醒窗（点「已知晓」才消失）</span>
+              <input type="checkbox" id="set-rem-popup"${st.reminderPopup !== false ? ' checked' : ''} />
+            </div>
+            <div class="setting-row">
+              <span>强提醒提示音策略</span>
+              <select id="set-rem-sound" style="padding:5px 8px;border-radius:7px;border:1px solid var(--border-input);background:var(--bg-input);font-size:12.5px;">
+                <option value="once"${(st.reminderSound || 'once') === 'once' ? ' selected' : ''}>弹出响一次，之后静音常驻（默认）</option>
+                <option value="repeat"${st.reminderSound === 'repeat' ? ' selected' : ''}>每 2 分钟轻响一次直到已知晓</option>
+                <option value="mute"${st.reminderSound === 'mute' ? ' selected' : ''}>完全静音，仅置顶常驻弹窗</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <span>微信到点推送渠道（免费）</span>
+              <select id="set-wx-channel" style="width:248px;padding:5px 8px;border-radius:7px;border:1px solid var(--border-input);background:var(--bg-input);font-size:12px;">
+                <option value="none"${(st.wechatChannel || 'none') === 'none' ? ' selected' : ''}>关闭微信推送</option>
+                <option value="pushplus"${st.wechatChannel === 'pushplus' ? ' selected' : ''}>PushPlus 推送加（个人微信，免费 200条/天）</option>
+                <option value="wxpusher"${st.wechatChannel === 'wxpusher' ? ' selected' : ''}>WxPusher 极简推送（个人微信，免费开源）</option>
+                <option value="wecom"${st.wechatChannel === 'wecom' ? ' selected' : ''}>企业微信群机器人（官方永久免费）</option>
+                <option value="serverchan"${st.wechatChannel === 'serverchan' ? ' selected' : ''}>Server酱 Turbo（个人微信，免费 5条/天）</option>
+                <option value="custom"${st.wechatChannel === 'custom' ? ' selected' : ''}>通用自定义 Webhook（飞书 / 钉钉等）</option>
+              </select>
+            </div>
+            <div class="setting-row" id="set-wx-secret-row" style="${(st.wechatChannel || 'none') === 'none' ? 'display:none;' : ''}">
+              <span id="set-wx-secret-lbl">推送密钥 / Webhook</span>
+              <input type="password" id="set-wx-secret" value="${esc(st.wechatSecret || '')}" placeholder="粘贴 Token / SPT / Webhook（仅存本机）" />
+            </div>
+            <div id="set-wx-hint" style="font-size:11.5px;color:var(--text-muted);line-height:1.6;margin:-2px 0 8px;"></div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button class="btn btn-secondary" id="set-test-rem">${Icons.svg('alarm', 14)}测试桌面「已知晓」弹窗</button>
+              <button class="btn btn-secondary" id="set-test-wx">${Icons.svg('bell', 14)}发送微信测试推送</button>
+            </div>
+          ` : `
+            <div class="setting-row" style="color:var(--text-muted);font-size:12px;">
+              <span>请使用 Windows 桌面版以启用置顶「已知晓」强提醒窗与微信推送。</span>
+            </div>
+          `}
+        </div>
+
+        <div class="setting-sec">
           <h4>Windows 桌面挂件</h4>
           <div class="setting-row">
             <span>挂件不透明度 (<span id="set-w-alpha-v">${st.widgetOpacity || 88}%</span>)</span>
@@ -2458,10 +2536,6 @@
             <input type="checkbox" id="set-w-dark"${st.widgetDark ? ' checked' : ''} />
           </div>
           ${API ? `
-            <div class="setting-row">
-              <span>开机自动启动 DeskList</span>
-              <input type="checkbox" id="set-auto-launch"${st.autoLaunch ? ' checked' : ''} />
-            </div>
             <div class="setting-row">
               <span>挂件位置与嵌入模式（${esc(ui.widgetState.win32Mode)}）</span>
               <button class="btn btn-secondary" id="set-reset-wpos">重置挂件位置</button>
@@ -2511,15 +2585,95 @@
         layer.querySelector('#set-w-dark').onchange = (e) => { state.settings.widgetDark = e.target.checked; saveState(); };
 
         const autoLaunch = layer.querySelector('#set-auto-launch');
+        const autoLaunchWidget = layer.querySelector('#set-auto-launch-widget');
+        const syncAutoLaunch = async (enabled, widgetOnly) => {
+          state.settings.autoLaunch = !!enabled;
+          state.settings.autoLaunchWidgetOnly = !!widgetOnly;
+          saveState();
+          if (autoLaunchWidget) autoLaunchWidget.disabled = !enabled;
+          const badge = layer.querySelector('#set-al-status');
+          if (API && API.setAutoLaunch) {
+            const res = await API.setAutoLaunch(enabled, widgetOnly);
+            if (res && res.ok) {
+              state.settings.autoLaunch = !!res.openAtLogin;
+              state.settings.autoLaunchWidgetOnly = !!res.widgetOnly;
+              if (badge) {
+                badge.textContent = res.openAtLogin ? '已开启' : '未开启';
+                badge.style.color = res.openAtLogin ? 'var(--success)' : 'var(--text-muted)';
+              }
+              toast(res.openAtLogin ? (res.widgetOnly ? '已开启开机静默启动桌面挂件' : '已开启开机自动启动 DeskList') : '已关闭开机自动启动');
+            } else {
+              toast('设置开机自启动失败：' + ((res && res.error) || '请以常规桌面版运行'));
+            }
+          }
+        };
         if (autoLaunch) {
-          autoLaunch.onchange = (e) => {
-            state.settings.autoLaunch = e.target.checked;
-            saveState();
-            if (API && API.setAutoLaunch) API.setAutoLaunch(e.target.checked);
-          };
+          autoLaunch.onchange = (e) => syncAutoLaunch(e.target.checked, autoLaunchWidget ? autoLaunchWidget.checked : false);
+        }
+        if (autoLaunchWidget) {
+          autoLaunchWidget.onchange = (e) => syncAutoLaunch(autoLaunch ? autoLaunch.checked : true, e.target.checked);
         }
         const resetWpos = layer.querySelector('#set-reset-wpos');
         if (resetWpos) resetWpos.onclick = () => { if (API && API.resetWidgetPosition) API.resetWidgetPosition(); toast('已重置挂件位置'); };
+
+        // Persistent reminder & free WeChat push bindings
+        const remPopup = layer.querySelector('#set-rem-popup');
+        const remSound = layer.querySelector('#set-rem-sound');
+        const wxChannel = layer.querySelector('#set-wx-channel');
+        const wxSecretRow = layer.querySelector('#set-wx-secret-row');
+        const wxSecret = layer.querySelector('#set-wx-secret');
+        const wxHint = layer.querySelector('#set-wx-hint');
+        const WX_HINTS = {
+          none: '开启后，每条设了提醒的待办到点时将自动推送消息到你的微信（密钥仅存在本机，绝不上传代码库）。',
+          pushplus: '免费获取：微信扫码登录 pushplus.plus 关注服务号 → 复制页面上的 Token 填入上方即可（免费 200 条/天）。',
+          wxpusher: '免费获取：微信扫码登录 wxpusher.zjiecode.com → 极简推送（SPT）复制 SPT_ 开头的密钥填入即可。',
+          wecom: '官方永久免费：在个人企业微信群添加「群机器人」→ 复制 Webhook URL 或 key 填入（配合企微“微信插件”可在个人微信直收）。',
+          serverchan: '免费获取：微信扫码登录 sct.ftqq.com 绑定方糖服务号 → 复制 SendKey 填入即可（免费 5 条/天）。',
+          custom: '填写任意支持 POST JSON 的 https:// Webhook URL（如飞书/钉钉机器人或自建转发服务）。',
+        };
+        const refreshWxHint = () => {
+          const ch = (wxChannel && wxChannel.value) || 'none';
+          if (wxSecretRow) wxSecretRow.style.display = ch === 'none' ? 'none' : '';
+          if (wxHint) wxHint.textContent = WX_HINTS[ch] || '';
+        };
+        refreshWxHint();
+        if (remPopup) remPopup.onchange = (e) => { state.settings.reminderPopup = e.target.checked; saveState({ immediate: true }); };
+        if (remSound) remSound.onchange = (e) => { state.settings.reminderSound = e.target.value; saveState({ immediate: true }); };
+        if (wxChannel) {
+          wxChannel.onchange = (e) => {
+            state.settings.wechatChannel = e.target.value;
+            saveState({ immediate: true });
+            refreshWxHint();
+          };
+        }
+        if (wxSecret) wxSecret.onchange = (e) => { state.settings.wechatSecret = e.target.value.trim(); saveState({ immediate: true }); };
+
+        const testRemBtn = layer.querySelector('#set-test-rem');
+        if (testRemBtn && API && API.testDesktopReminder) {
+          testRemBtn.onclick = () => { API.testDesktopReminder(); toast('已弹出常驻强提醒测试窗'); };
+        }
+        const testWxBtn = layer.querySelector('#set-test-wx');
+        if (testWxBtn && API && API.testWeChatPush) {
+          testWxBtn.onclick = async () => {
+            const ch = (wxChannel && wxChannel.value) || state.settings.wechatChannel;
+            const sec = (wxSecret && wxSecret.value.trim()) || state.settings.wechatSecret;
+            if (!ch || ch === 'none' || !sec) {
+              toast('请先选择微信推送渠道并填入对应的 Token / Webhook');
+              return;
+            }
+            state.settings.wechatChannel = ch;
+            state.settings.wechatSecret = sec;
+            saveState({ immediate: true });
+            testWxBtn.disabled = true;
+            toast('正在发送微信测试推送…');
+            try {
+              const res = await API.testWeChatPush({ channel: ch, secret: sec });
+              toast(res && res.ok ? '微信测试推送成功，请查看微信消息！' : ((res && res.message) || '微信推送失败'));
+            } finally {
+              testWxBtn.disabled = false;
+            }
+          };
+        }
 
         layer.querySelector('#set-imp-wizard').onclick = () => { closeModal(); openImportWizard(); };
         layer.querySelector('#set-exp-json').onclick = () => { downloadFile(`DeskList-${stamp}.json`, Store.exportToJSON(state), 'application/json'); toast('已导出 JSON'); };

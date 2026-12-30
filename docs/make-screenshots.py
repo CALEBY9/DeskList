@@ -21,16 +21,18 @@ BROWSER_CANDIDATES = [
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "index.html")
+REMINDER_SRC = os.path.join(ROOT, "reminder.html")
 OUT = os.path.join(ROOT, "docs")
 
 VARIANTS = [
-    ("screenshot-workspace", "?theme=light&tab=tasks", "1440,880"),
-    ("screenshot-picker", "?theme=light&tab=tasks&openPicker=1", "1440,880"),
-    ("screenshot-import", "?theme=light&tab=tasks&openImport=1", "1440,880"),
-    ("screenshot-calendar", "?theme=light&tab=calendar", "1440,880"),
-    ("screenshot-quadrant", "?theme=light&tab=quadrant", "1440,880"),
-    ("screenshot-dark", "?theme=dark&tab=tasks", "1440,880"),
-    ("screenshot-widget", "?widget=1&preview=1", "540,640"),
+    ("screenshot-workspace", SRC, "?theme=light&tab=tasks", "1440,880"),
+    ("screenshot-picker", SRC, "?theme=light&tab=tasks&openPicker=1", "1440,880"),
+    ("screenshot-import", SRC, "?theme=light&tab=tasks&openImport=1", "1440,880"),
+    ("screenshot-calendar", SRC, "?theme=light&tab=calendar", "1440,880"),
+    ("screenshot-quadrant", SRC, "?theme=light&tab=quadrant", "1440,880"),
+    ("screenshot-dark", SRC, "?theme=dark&tab=tasks", "1440,880"),
+    ("screenshot-widget", SRC, "?widget=1&preview=1", "540,640"),
+    ("screenshot-reminder", REMINDER_SRC, "?preview=1", "520,560"),
 ]
 
 
@@ -86,9 +88,9 @@ def maybe_to_jpeg(png_path):
 def main():
     browser = find_browser()
     os.makedirs(OUT, exist_ok=True)
-    for name, query, size in VARIANTS:
+    for name, src_file, query, size in VARIANTS:
         png_path = os.path.join(OUT, name + ".png")
-        capture(browser, file_url(SRC, query), size, png_path)
+        capture(browser, file_url(src_file, query), size, png_path)
         final_path = maybe_to_jpeg(png_path)
         print("ok", os.path.relpath(final_path, ROOT), os.path.getsize(final_path) // 1024, "KB")
     return 0

@@ -18,7 +18,8 @@
   },
   "devDependencies": {
     "electron": "^33.3.1",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "rcedit": "^5.0.2"
   },
   "build": {
     "appId": "com.caleby9.desklist",
@@ -30,16 +31,21 @@
       "main.js",
       "preload.js",
       "index.html",
+      "reminder.html",
       "src/**/*",
       "scripts/win32-desktop.js",
+      "scripts/notifier.js",
       "assets/**/*",
       "package.json"
     ],
     "asarUnpack": [
-      "node_modules/koffi/**"
+      "node_modules/koffi/**",
+      "assets/**"
     ],
+    "afterPack": "scripts/after-pack.js",
     "win": {
       "icon": "assets/icon.ico",
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "nsis",

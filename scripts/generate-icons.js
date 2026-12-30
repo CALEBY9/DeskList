@@ -157,8 +157,37 @@ function renderIconRGBA(size) {
   return buf;
 }
 
+function encodeDIBEntry(size, rgba) {
+  // Standard Win32 32-bit BGRA DIB (bottom-up rows + 1bpp AND mask) for 16/32/48px ICO entries
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0);        // biSize
+  header.writeInt32LE(size, 4);       // biWidth
+  header.writeInt32LE(size * 2, 8);   // biHeight (XOR + AND mask)
+  header.writeUInt16LE(1, 12);        // biPlanes
+  header.writeUInt16LE(32, 14);       // biBitCount
+  header.writeUInt32LE(0, 16);        // BI_RGB
+
+  const xorBuf = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const srcRow = (size - 1 - y) * size * 4; // bottom-up
+    const dstRow = y * size * 4;
+    for (let x = 0; x < size; x++) {
+      const si = srcRow + x * 4;
+      const di = dstRow + x * 4;
+      xorBuf[di] = rgba[si + 2];     // B
+      xorBuf[di + 1] = rgba[si + 1]; // G
+      xorBuf[di + 2] = rgba[si];     // R
+      xorBuf[di + 3] = rgba[si + 3]; // A
+    }
+  }
+  const maskStride = Math.ceil(size / 32) * 4;
+  const andBuf = Buffer.alloc(maskStride * size); // 0 = opaque per alpha channel
+  header.writeUInt32LE(xorBuf.length + andBuf.length, 20); // biSizeImage
+  return Buffer.concat([header, xorBuf, andBuf]);
+}
+
 function encodeICO(entries) {
-  // entries: [{ size, pngBuffer }]
+  // entries: [{ size, data }]
   const count = entries.length;
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0); // reserved
@@ -175,24 +204,29 @@ function encodeICO(entries) {
     dir[3] = 0; // reserved
     dir.writeUInt16LE(1, 4);  // planes
     dir.writeUInt16LE(32, 6); // bpp
-    dir.writeUInt32LE(e.pngBuffer.length, 8);
+    dir.writeUInt32LE(e.data.length, 8);
     dir.writeUInt32LE(offset, 12);
     dirEntries.push(dir);
-    offset += e.pngBuffer.length;
+    offset += e.data.length;
   }
-  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.pngBuffer)]);
+  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
 function main() {
   const sizes = [16, 32, 48, 256];
-  const pngs = sizes.map((size) => ({
-    size,
-    pngBuffer: encodePNG(size, size, renderIconRGBA(size)),
-  }));
+  const rendered = sizes.map((size) => {
+    const rgba = renderIconRGBA(size);
+    return {
+      size,
+      rgba,
+      pngBuffer: encodePNG(size, size, rgba),
+      icoData: size >= 256 ? encodePNG(size, size, rgba) : encodeDIBEntry(size, rgba),
+    };
+  });
 
-  const icon256 = pngs.find((p) => p.size === 256).pngBuffer;
-  const icon32 = pngs.find((p) => p.size === 32).pngBuffer;
-  const ico = encodeICO(pngs);
+  const icon256 = rendered.find((p) => p.size === 256).pngBuffer;
+  const icon32 = rendered.find((p) => p.size === 32).pngBuffer;
+  const ico = encodeICO(rendered.map((p) => ({ size: p.size, data: p.icoData })));
 
   fs.writeFileSync(path.join(ASSETS_DIR, 'icon.png'), icon256);
   fs.writeFileSync(path.join(ASSETS_DIR, 'tray-icon.png'), icon32);

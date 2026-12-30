@@ -63,14 +63,24 @@
     return rows.filter((r) => r.some((cell) => String(cell || '').trim() !== ''));
   }
 
-  function extractDateAndTime(raw) {
+  function extractDateAndTime(raw, isAllDay) {
     const s = String(raw || '').trim();
     if (!s) return { date: '', time: '' };
-    // ISO / TickTick CSV: 2026-08-24T14:30:00+0000 or 2026/08/24 14:30
+    // ISO timestamp with explicit timezone offset (+0000, +08:00, Z): convert to local timezone accurately
+    if (/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+      const normalized = s.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+      const d = new Date(normalized);
+      if (!isNaN(d.getTime())) {
+        const date = Dates.fmtDate(d);
+        const hhmm = `${Dates.pad2(d.getHours())}:${Dates.pad2(d.getMinutes())}`;
+        return { date, time: isAllDay ? '' : (hhmm === '00:00' ? '' : hhmm) };
+      }
+    }
+    // Plain local YYYY-MM-DD HH:MM or YYYY/MM/DD
     const m = s.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s](\d{1,2}):(\d{2}))?/);
     if (m) {
       const date = `${m[1]}-${Dates.pad2(Number(m[2]))}-${Dates.pad2(Number(m[3]))}`;
-      const time = m[4] ? `${Dates.pad2(Number(m[4]))}:${m[5]}` : '';
+      const time = !isAllDay && m[4] ? `${Dates.pad2(Number(m[4]))}:${m[5]}` : '';
       return { date, time: time === '00:00' && /T00:00:00/.test(s) ? '' : time };
     }
     // ICS format: YYYYMMDD or YYYYMMDDTHHMMSS(Z)
@@ -78,10 +88,31 @@
     if (ics) {
       return {
         date: `${ics[1]}-${ics[2]}-${ics[3]}`,
-        time: ics[4] ? `${ics[4]}:${ics[5]}` : '',
+        time: !isAllDay && ics[4] ? `${ics[4]}:${ics[5]}` : '',
       };
     }
     return { date: '', time: '' };
+  }
+
+  function parseTickTickReminder(rawReminder, isAllDay) {
+    const s = String(rawReminder || '').trim();
+    if (!s) return { remind: false, remindOffset: null, allDayTime: '' };
+    // Negative offset before due time: TRIGGER:-PT15M, TRIGGER:-PT1H, TRIGGER:-P1D
+    const neg = s.match(/TRIGGER:-P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?/i);
+    if (neg) {
+      const mins = (Number(neg[1] || 0) * 1440) + (Number(neg[2] || 0) * 60) + Number(neg[3] || 0);
+      return { remind: true, remindOffset: mins, allDayTime: '' };
+    }
+    // Positive clock offset for all-day task: TRIGGER:P0DT8H30M0S -> 08:30 on due date
+    const pos = s.match(/TRIGGER:P0DT(\d+)H(\d+)M/i);
+    if (pos && isAllDay) {
+      return {
+        remind: true,
+        remindOffset: 0,
+        allDayTime: `${Dates.pad2(Number(pos[1]))}:${Dates.pad2(Number(pos[2]))}`,
+      };
+    }
+    return { remind: true, remindOffset: 0, allDayTime: '' };
   }
 
   function mapRRuleToRepeat(rrule) {
@@ -165,6 +196,7 @@
     const iContent = col('content', '备注', '描述', 'notes');
     const iChecklist = col('is check list');
     const iReminder = col('reminder', '提醒');
+    const iAllDay = col('is all day');
 
     const isTickTick = headers.includes('list name') && headers.includes('priority');
     const items = [];
@@ -175,11 +207,13 @@
       if (!title) continue;
 
       const listName = iList >= 0 ? String(line[iList] || '').trim() : '';
+      const isAllDay = iAllDay >= 0 && String(line[iAllDay] || '').trim().toLowerCase() === 'true';
       const rawDue = iDue >= 0 ? line[iDue] : '';
       const rawStart = iStart >= 0 ? line[iStart] : '';
-      const parsedDue = extractDateAndTime(rawDue || rawStart);
-      const parsedStart = rawStart && rawDue && rawStart !== rawDue ? extractDateAndTime(rawStart) : { date: '', time: '' };
-      let time = iTime >= 0 && line[iTime] ? String(line[iTime]).trim().slice(0, 5) : parsedDue.time;
+      const parsedDue = extractDateAndTime(rawDue || rawStart, isAllDay);
+      const parsedStart = rawStart && rawDue && rawStart !== rawDue ? extractDateAndTime(rawStart, isAllDay) : { date: '', time: '' };
+      const remInfo = iReminder >= 0 ? parseTickTickReminder(line[iReminder], isAllDay) : { remind: false, remindOffset: null, allDayTime: '' };
+      let time = iTime >= 0 && line[iTime] ? String(line[iTime]).trim().slice(0, 5) : (parsedDue.time || remInfo.allDayTime);
       let date = parsedDue.date;
       let endDate = '';
       if (parsedStart.date && parsedDue.date && parsedStart.date < parsedDue.date) {
@@ -232,7 +266,6 @@
       }
 
       const repeat = iRepeat >= 0 ? mapRepeatText(line[iRepeat]) : '';
-      const hasReminder = iReminder >= 0 && String(line[iReminder] || '').trim() !== '';
 
       items.push({
         title: title.slice(0, 200),
@@ -245,8 +278,8 @@
         priority,
         status,
         repeat,
-        remind: hasReminder,
-        remindOffset: hasReminder ? 0 : null,
+        remind: remInfo.remind,
+        remindOffset: remInfo.remindOffset,
         subtasks,
       });
     }

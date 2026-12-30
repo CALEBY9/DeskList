@@ -44,6 +44,11 @@
       widgetDark: false,
       widgetView: 'list',
       autoLaunch: false,
+      autoLaunchWidgetOnly: false,
+      reminderPopup: true,
+      reminderSound: 'once',
+      wechatChannel: 'none',
+      wechatSecret: '',
       updatedAt: 0,
     };
   }
@@ -315,6 +320,7 @@
       remind: remindOffset !== null,
       remindOffset,
       remindedAt: typeof raw.remindedAt === 'string' ? raw.remindedAt : '',
+      snoozeUntil: Number.isFinite(Number(raw.snoozeUntil)) && Number(raw.snoozeUntil) > 0 ? Number(raw.snoozeUntil) : null,
       repeat: validRepeat,
       listId,
       tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
