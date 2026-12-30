@@ -68,8 +68,19 @@ test('Store: default state counts & view filtering', () => {
   assert.strictEqual(counts.today, 5);
   assert.strictEqual(counts.tomorrow, 1);
   assert.strictEqual(counts.all, 7);
+  // Plan A: "today" includes active overdue + today tasks, excludes tasks completed yesterday
   const todayItems = Store.filterTasksForView(st, 'today', refToday);
-  assert.ok(todayItems.length >= 5);
+  assert.strictEqual(todayItems.length, 5);
+  assert.ok(todayItems.every((t) => t.status === 'active'));
+  assert.strictEqual(todayItems.filter((t) => t.date < refToday).length, 2);
+
+  // Completing a task today makes it appear in "today" when showCompletedInLists=true
+  Store.toggleTaskComplete(st, 't_ref_1', refNow);
+  const todayWithDone = Store.filterTasksForView(st, 'today', refToday);
+  assert.ok(todayWithDone.some((t) => t.id === 't_ref_1' && t.status === 'done'));
+  st.settings.showCompletedInLists = false;
+  const todayHiddenDone = Store.filterTasksForView(st, 'today', refToday);
+  assert.ok(!todayHiddenDone.some((t) => t.id === 't_ref_1'));
 });
 
 test('Store: recurring task completion generates next instance with reset subtasks', () => {

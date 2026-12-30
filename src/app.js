@@ -507,29 +507,98 @@
     });
   }
 
+  function groupByList(tasks) {
+    const order = state.lists.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+    const groups = [];
+    const inboxTasks = tasks.filter((t) => !t.listId || t.listId === 'inbox');
+    if (inboxTasks.length) {
+      groups.push({ key: 'inbox', title: '收集箱', color: '#4772FA', tasks: sortTasks(inboxTasks) });
+    }
+    for (const l of order) {
+      const items = tasks.filter((t) => t.listId === l.id);
+      if (items.length) {
+        groups.push({ key: l.id, title: l.name, color: l.color, tasks: sortTasks(items) });
+      }
+    }
+    return groups;
+  }
+
+  function groupByPriority(tasks) {
+    const levels = [
+      { key: 'p3', title: '高优先级', color: '#EF4444', p: 3 },
+      { key: 'p2', title: '中优先级', color: '#F59E0B', p: 2 },
+      { key: 'p1', title: '低优先级', color: '#3B82F6', p: 1 },
+      { key: 'p0', title: '无优先级', color: '#9CA3AF', p: 0 },
+    ];
+    return levels
+      .map((lv) => ({
+        key: lv.key,
+        title: lv.title,
+        color: lv.color,
+        tasks: sortTasks(tasks.filter((t) => (t.priority || 0) === lv.p)),
+      }))
+      .filter((g) => g.tasks.length > 0);
+  }
+
   function groupTasks(tasks) {
     const groupBy = state.settings.groupBy || 'list';
     const today = Dates.todayStr();
 
-    if (groupBy === 'none' || ui.sidebarView === 'trash' || ui.sidebarView === 'completed' || ui.sidebarView === 'abandoned') {
+    if (ui.sidebarView === 'trash' || ui.sidebarView === 'completed' || ui.sidebarView === 'abandoned') {
+      return [{ key: 'all', title: '', color: '', tasks: sortTasks(tasks), hideHeader: true }];
+    }
+
+    // Standard TickTick "Today" view: isolate Overdue at top and Completed-Today at bottom
+    if (ui.sidebarView === 'today') {
+      const overdue = tasks.filter((t) => t.status === 'active' && t.date && t.date < today);
+      const todayActive = tasks.filter((t) => t.status === 'active' && (!t.date || t.date >= today));
+      const doneToday = tasks.filter((t) => t.status === 'done');
+      const groups = [];
+
+      if (overdue.length) {
+        groups.push({
+          key: 'today:overdue',
+          title: '已过期',
+          color: '#EF4444',
+          tasks: sortTasks(overdue),
+          isOverdue: true,
+        });
+      }
+
+      if (todayActive.length) {
+        if (groupBy === 'priority') {
+          groups.push(...groupByPriority(todayActive));
+        } else if (groupBy === 'date' || groupBy === 'none') {
+          groups.push({
+            key: 'today:today',
+            title: '今天',
+            color: '#4772FA',
+            tasks: sortTasks(todayActive),
+            hideHeader: groupBy === 'none' && !overdue.length && !doneToday.length,
+          });
+        } else {
+          groups.push(...groupByList(todayActive));
+        }
+      }
+
+      if (doneToday.length) {
+        groups.push({
+          key: 'today:done',
+          title: '已完成',
+          color: '#22C55E',
+          tasks: sortTasks(doneToday),
+          isCompleted: true,
+        });
+      }
+      return groups;
+    }
+
+    if (groupBy === 'none') {
       return [{ key: 'all', title: '', color: '', tasks: sortTasks(tasks), hideHeader: true }];
     }
 
     if (groupBy === 'priority') {
-      const levels = [
-        { key: 'p3', title: '高优先级', color: '#EF4444', p: 3 },
-        { key: 'p2', title: '中优先级', color: '#F59E0B', p: 2 },
-        { key: 'p1', title: '低优先级', color: '#3B82F6', p: 1 },
-        { key: 'p0', title: '无优先级', color: '#9CA3AF', p: 0 },
-      ];
-      return levels
-        .map((lv) => ({
-          key: lv.key,
-          title: lv.title,
-          color: lv.color,
-          tasks: sortTasks(tasks.filter((t) => (t.priority || 0) === lv.p)),
-        }))
-        .filter((g) => g.tasks.length > 0);
+      return groupByPriority(tasks);
     }
 
     if (groupBy === 'date') {
@@ -550,24 +619,11 @@
         .filter((g) => g.tasks.length > 0);
     }
 
-    // Default: group by list (exact match to screenshot!)
     if (ui.sidebarView.startsWith('list:')) {
       return [{ key: ui.sidebarView, title: '', color: '', tasks: sortTasks(tasks), hideHeader: true }];
     }
 
-    const order = state.lists.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
-    const groups = [];
-    const inboxTasks = tasks.filter((t) => !t.listId || t.listId === 'inbox');
-    if (inboxTasks.length) {
-      groups.push({ key: 'inbox', title: '收集箱', color: '#4772FA', tasks: sortTasks(inboxTasks) });
-    }
-    for (const l of order) {
-      const items = tasks.filter((t) => t.listId === l.id);
-      if (items.length) {
-        groups.push({ key: l.id, title: l.name, color: l.color, tasks: sortTasks(items) });
-      }
-    }
-    return groups;
+    return groupByList(tasks);
   }
 
   /* ======================== RENDER: MAIN WORKSPACE ======================== */
@@ -761,14 +817,18 @@
           if (g.hideHeader) {
             return `<div class="task-group"><div class="group-body">${rowsHtml}</div></div>`;
           }
+          const extraCls = `${g.isOverdue ? ' overdue-group' : ''}${g.isCompleted ? ' completed-group' : ''}`;
           return `
-            <section class="task-group${isCollapsed ? ' collapsed' : ''}" data-group-key="${esc(g.key)}">
-              <button class="group-head" data-toggle-group="${esc(g.key)}">
-                <span class="group-chevron">${Icons.svg('chevronDown', 13)}</span>
-                <span class="ring-dot" style="--c:${esc(g.color || '#3B82F6')}"></span>
-                <span class="group-name">${esc(g.title)}</span>
-                <span class="group-count">${g.tasks.length}</span>
-              </button>
+            <section class="task-group${isCollapsed ? ' collapsed' : ''}${extraCls}" data-group-key="${esc(g.key)}">
+              <div class="group-head-row">
+                <button class="group-head" data-toggle-group="${esc(g.key)}">
+                  <span class="group-chevron">${Icons.svg('chevronDown', 13)}</span>
+                  <span class="ring-dot" style="--c:${esc(g.color || '#3B82F6')}"></span>
+                  <span class="group-name">${esc(g.title)}</span>
+                  <span class="group-count">${g.tasks.length}</span>
+                </button>
+                ${g.isOverdue ? `<button type="button" class="group-action-btn" data-postpone-overdue="1" title="将所有已过期任务调整到今天">顺延至今天</button>` : ''}
+              </div>
               <div class="group-body">${rowsHtml}</div>
             </section>
           `;
@@ -1350,12 +1410,36 @@
 
     let bodyHtml = '';
     if (wView === 'list') {
-      const todayTasks = sortTasks(state.tasks.filter((t) => {
-        if (t.status === 'active') return !t.date || t.date <= today;
-        if (t.status === 'done') return t.date === today || (t.completedAt && Dates.fmtDate(new Date(t.completedAt)) === today);
-        return false;
-      }));
-      const activeCnt = todayTasks.filter((t) => t.status === 'active').length;
+      const todayAll = Store.filterTasksForView(state, 'today', today);
+      const overdueItems = sortTasks(todayAll.filter((t) => t.status === 'active' && t.date && t.date < today));
+      const todayActiveItems = sortTasks(todayAll.filter((t) => t.status === 'active' && (!t.date || t.date >= today)));
+      const doneTodayItems = sortTasks(todayAll.filter((t) => t.status === 'done'));
+      const activeCnt = overdueItems.length + todayActiveItems.length;
+      const renderWRow = (t) => {
+        const list = getList(t.listId);
+        const overdue = t.status === 'active' && t.date && t.date < today;
+        return `
+          <div class="w-row${t.status === 'done' ? ' done' : ''}" data-w-check="${esc(t.id)}">
+            <button class="task-check prio-${t.priority || 0}${t.status === 'done' ? ' checked' : ''}" aria-label="切换完成">
+              ${t.status === 'done' ? Icons.svg('check', 10) : ''}
+            </button>
+            <span class="w-row-title">${esc(t.title)}</span>
+            <span class="ring-dot" style="--c:${esc(list.color)}" title="${esc(list.name)}"></span>
+            ${overdue ? `<span style="font-size:10.5px;color:#EF4444;flex:none;">${esc(Dates.formatRelativeDate(t.date, today))}</span>` : t.time ? `<span class="w-muted">${esc(t.time)}</span>` : ''}
+          </div>
+        `;
+      };
+      const sectionsHtml = [
+        overdueItems.length
+          ? `<div class="w-sec-label overdue">已过期 · ${overdueItems.length}</div>${overdueItems.map(renderWRow).join('')}`
+          : '',
+        todayActiveItems.length
+          ? `${overdueItems.length ? `<div class="w-sec-label">今天 · ${todayActiveItems.length}</div>` : ''}${todayActiveItems.map(renderWRow).join('')}`
+          : '',
+        doneTodayItems.length
+          ? `<div class="w-sec-label done">今日已完成 · ${doneTodayItems.length}</div>${doneTodayItems.map(renderWRow).join('')}`
+          : '',
+      ].filter(Boolean).join('');
       bodyHtml = `
         <div class="w-subbar">
           <span class="w-subbar-title">今天 · ${Dates.parseDate(today).getMonth() + 1}月${Dates.parseDate(today).getDate()}日</span>
@@ -1368,20 +1452,7 @@
           </div>
         </div>
         <div class="w-body">
-          ${todayTasks.length ? todayTasks.map((t) => {
-            const list = getList(t.listId);
-            const overdue = t.status === 'active' && t.date && t.date < today;
-            return `
-              <div class="w-row${t.status === 'done' ? ' done' : ''}" data-w-check="${esc(t.id)}">
-                <button class="task-check prio-${t.priority || 0}${t.status === 'done' ? ' checked' : ''}" aria-label="切换完成">
-                  ${t.status === 'done' ? Icons.svg('check', 10) : ''}
-                </button>
-                <span class="w-row-title">${esc(t.title)}</span>
-                <span class="ring-dot" style="--c:${esc(list.color)}" title="${esc(list.name)}"></span>
-                ${overdue ? `<span style="font-size:10.5px;color:#EF4444;flex:none;">${esc(Dates.formatRelativeDate(t.date, today))}</span>` : t.time ? `<span class="w-muted">${esc(t.time)}</span>` : ''}
-              </div>
-            `;
-          }).join('') : `<div style="text-align:center;padding:34px 12px;opacity:.58;font-size:12.5px;">今日任务已全部清空</div>`}
+          ${sectionsHtml || `<div style="text-align:center;padding:34px 12px;opacity:.58;font-size:12.5px;">今日任务已全部清空</div>`}
         </div>
       `;
     } else {
@@ -1819,6 +1890,31 @@
         render();
       };
     });
+
+    // Postpone all overdue active tasks to today
+    const postponeBtn = document.querySelector('[data-postpone-overdue]');
+    if (postponeBtn) {
+      postponeBtn.onclick = (e) => {
+        e.stopPropagation();
+        const today = Dates.todayStr();
+        const nowTs = Date.now();
+        let moved = 0;
+        for (const t of state.tasks) {
+          if (t.status === 'active' && t.date && t.date < today) {
+            t.date = today;
+            t.remindedAt = '';
+            t.snoozeUntil = null;
+            t.updatedAt = nowTs;
+            moved++;
+          }
+        }
+        if (moved > 0) {
+          saveState();
+          render();
+          toast(`已将 ${moved} 项已过期任务顺延至今天`);
+        }
+      };
+    }
 
     // Task rows: select, check, drag, context menu
     document.querySelectorAll('[data-check-task]').forEach((btn) => {

@@ -846,7 +846,9 @@ async function runSmokeTest() {
       const hasQuickAdd = !!document.getElementById('quick-add-input');
       const noHeaderWidgetBtn = !document.getElementById('btn-hdr-widget');
       const hasRailWidgetBtn = !!document.getElementById('rail-widget');
-      return { rows, lists, hasDetail, hasQuickAdd, noHeaderWidgetBtn, hasRailWidgetBtn, title: document.title };
+      const hasOverdueGroup = !!document.querySelector('[data-group-key="today:overdue"]');
+      const noYesterdayDone = !document.body.innerText.includes('完成昨天');
+      return { rows, lists, hasDetail, hasQuickAdd, noHeaderWidgetBtn, hasRailWidgetBtn, hasOverdueGroup, noYesterdayDone, title: document.title };
     })()
   `);
 
@@ -907,6 +909,8 @@ async function runSmokeTest() {
       mainCheck.hasDetail &&
       mainCheck.noHeaderWidgetBtn &&
       mainCheck.hasRailWidgetBtn &&
+      mainCheck.hasOverdueGroup &&
+      mainCheck.noYesterdayDone &&
       widgetCheck.hasCard &&
       widgetCheck.noOverflow &&
       reminderCheck.hasCard &&

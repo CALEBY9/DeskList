@@ -418,16 +418,19 @@
     if (viewKey === 'today') {
       return includeCompleted((t) => {
         if (t.status === 'active') return isSameOrBeforeToday(t.date, today);
-        // Show recently completed tasks belonging to today or completed today/yesterday for context
         const compDay = t.completedAt ? Dates.fmtDate(new Date(t.completedAt)) : '';
-        return t.date === today || compDay === today || (t.date && t.date === Dates.addDaysStr(today, -1) && compDay >= Dates.addDaysStr(today, -1));
+        return compDay === today;
       });
     }
     if (viewKey === 'tomorrow') {
       return includeCompleted((t) => t.date === tomorrow);
     }
     if (viewKey === 'next7') {
-      return includeCompleted((t) => t.date && t.date <= plus6);
+      return includeCompleted((t) => {
+        if (t.status === 'active') return !!t.date && t.date <= plus6;
+        const compDay = t.completedAt ? Dates.fmtDate(new Date(t.completedAt)) : '';
+        return compDay === today || (!!t.date && t.date >= today && t.date <= plus6);
+      });
     }
     if (viewKey === 'all') {
       return includeCompleted(() => true);
