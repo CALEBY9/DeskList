@@ -1,0 +1,69 @@
+{
+  "name": "desklist",
+  "version": "2.0.0",
+  "description": "DeskList — 本地优先的滴答清单平替与 Windows 桌面嵌入待办日历",
+  "main": "main.js",
+  "author": "CALEBY9",
+  "license": "MIT",
+  "scripts": {
+    "icons": "node scripts/generate-icons.js",
+    "start": "node scripts/generate-icons.js && electron .",
+    "widget": "node scripts/generate-icons.js && electron . --widget-only",
+    "test": "node tests/unit.test.js",
+    "pack:dir": "node scripts/generate-icons.js && electron-builder --win dir",
+    "pack:win": "node scripts/generate-icons.js && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "koffi": "^2.9.2"
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.caleby9.desklist",
+    "productName": "DeskList",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "src/**/*",
+      "scripts/win32-desktop.js",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "DeskList"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-Portable.exe"
+    }
+  }
+}

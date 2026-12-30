@@ -1,0 +1,17 @@
+# 构建产物
+node_modules/
+dist/
+out/
+
+# 系统与日志
+.DS_Store
+Thumbs.db
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 本地环境与密钥
+.env
+.env.local
