@@ -1,9 +1,19 @@
-name: Build Windows DeskList EXE
+name: Build & Release Windows DeskList
 
 on:
   push:
     branches: [ main ]
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release for current package.json version (vX.Y.Z)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -28,10 +38,49 @@ jobs:
       - name: Build Windows Installer and Portable EXE
         run: npm run pack:win
 
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_INPUT: ${{ inputs.publish_release }}
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          $tag = if ($env:REF_TYPE -eq "tag") { $env:REF_NAME } else { "v$ver" }
+          $shouldRelease = ($env:REF_TYPE -eq "tag") -or ($env:EVENT_NAME -eq "workflow_dispatch" -and $env:PUBLISH_INPUT -eq "true")
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_release=$($shouldRelease.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Upload Windows EXE Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: DeskList-Windows-Installer-and-Portable
           path: |
-            dist/*.exe
+            dist/DeskList Setup ${{ steps.meta.outputs.version }}.exe
+            dist/DeskList-${{ steps.meta.outputs.version }}-Portable.exe
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: DeskList ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ### DeskList ${{ steps.meta.outputs.tag }} (Windows x64)
+
+            - **安装版（推荐）**：`DeskList Setup ${{ steps.meta.outputs.version }}.exe` — 支持自定义安装目录、开始菜单/桌面快捷方式及覆盖升级（保留本机数据）。
+            - **便携版**：`DeskList-${{ steps.meta.outputs.version }}-Portable.exe` — 免安装双击即用。
+
+            > **升级提示**：覆盖安装时请先从系统托盘退出旧进程，并避免将安装包放入安装目标目录内部。
+          files: |
+            dist/DeskList Setup ${{ steps.meta.outputs.version }}.exe
+            dist/DeskList-${{ steps.meta.outputs.version }}-Portable.exe

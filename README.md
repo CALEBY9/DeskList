@@ -10,6 +10,13 @@
 | :---: | :---: | :---: | :---: |
 | ![排期选择器](docs/screenshot-picker.jpg) | ![日历视图](docs/screenshot-calendar.jpg) | ![四象限](docs/screenshot-quadrant.jpg) | ![桌面挂件](docs/screenshot-widget.jpg) |
 
+## 下载安装（Windows 10 / 11 免环境直装）
+
+前往 **[GitHub Releases](https://github.com/CALEBY9/DeskList/releases/latest)** 直接下载最新版本：
+
+- **安装版（推荐）**：`DeskList Setup 2.0.0.exe` — 支持自定义安装目录、开始菜单/桌面快捷方式、系统托盘与开机自启，升级时直接覆盖安装即可保留全部本地待办数据（请勿将安装包放入安装目标目录内）。
+- **便携版**：`DeskList-2.0.0-Portable.exe` — 免安装单文件，双击即用。
+
 ## 核心特性
 
 1. **四栏高效主工作台（亮色 / 深色双主题）**
@@ -53,21 +60,15 @@ npm start
 
 也可直接双击根目录的 `Start-DeskList.bat` 自动检查环境并启动；若无 Node.js 环境，可安装 `pip install pywebview` 后运行 `python main.py`（或直接用浏览器打开 `index.html` 离线使用）。
 
-## 打包 Windows `.exe` 安装包与便携版
+## 打包与自动发布 Windows `.exe`
 
-- **本地编译**：
+- **本地编译**（内置 `rcedit` 图标与 PE 元数据嵌入，无需管理员权限或 `winCodeSign`）：
 
 ```powershell
 npm run pack:win
 ```
 
-若本机非管理员终端遇到 `winCodeSign` 符号链接权限提示，可开启 Windows「开发人员模式」或使用：
-
-```powershell
-npx electron-builder --win nsis portable "--config.win.signAndEditExecutable=false"
-```
-
-- **GitHub Actions 云端编译**：仓库内置 `.github/workflows/release-windows.yml`，在 GitHub 仓库的 **Actions → Build Windows DeskList EXE → Run workflow** 即可自动编译并下载 `DeskList-Windows-Installer-and-Portable` 产物包。
+- **GitHub Releases 自动发布**：推送 `v*` 标签（如 `git tag v2.0.0 && git push origin v2.0.0`），或在 GitHub 仓库的 **Actions → Build & Release Windows DeskList → Run workflow** 勾选 `publish_release`，云端自动完成测试、编译并将 `DeskList Setup *.exe` 与 `DeskList-*-Portable.exe` 发布到 **Releases** 页面。
 
 ## 全局快捷键
 
