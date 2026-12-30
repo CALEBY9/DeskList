@@ -10,8 +10,8 @@
     "start": "node scripts/generate-icons.js && electron .",
     "widget": "node scripts/generate-icons.js && electron . --widget-only",
     "test": "node tests/unit.test.js",
-    "pack:dir": "node scripts/generate-icons.js && electron-builder --win dir",
-    "pack:win": "node scripts/generate-icons.js && electron-builder --win nsis portable"
+    "pack:dir": "node scripts/generate-icons.js && electron-builder --win dir --publish never",
+    "pack:win": "node scripts/generate-icons.js && electron-builder --win nsis portable --publish never"
   },
   "dependencies": {
     "koffi": "^2.9.2"
